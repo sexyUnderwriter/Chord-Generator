@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>12-Tone Matrix → MusicXML</title>
+  <title>Tone Matrix → MusicXML</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -126,6 +126,12 @@
       display: none;
     }
 
+    #btnScaleSheet {
+      background: #2a7fbd;
+      color: #e0f0ff;
+      display: none;
+    }
+
     #btnRandom {
       background: #2d3561;
       color: #c8c8e8;
@@ -180,17 +186,68 @@
     .info  { color: #a0a0c0; font-size: 0.8rem; margin-top: 0.5rem; }
     .spinner { display: inline-block; animation: spin 0.7s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ── Scale Analysis ─────────────────────────────────────────────────── */
+    td.row-label.scale-btn,
+    thead th.scale-col-btn { cursor: pointer; }
+    td.row-label.scale-btn:hover  { background: #2d3561; color: #c8c8e8; }
+    thead th.scale-col-btn:hover  { background: #2d3561; color: #c8c8e8; }
+
+    #scaleOut { font-size: 0.82rem; }
+
+    .sa-header {
+      font-family: monospace;
+      font-size: 0.85rem;
+      color: #c8a2c8;
+      margin-bottom: 0.6rem;
+      border-bottom: 1px solid #2d3561;
+      padding-bottom: 0.4rem;
+    }
+
+    .sa-pcs { color: #7080a0; font-size: 0.78rem; }
+
+    .sa-list { display: flex; flex-direction: column; gap: 0.3rem; }
+
+    .sa-match {
+      display: flex;
+      align-items: baseline;
+      gap: 0.5rem;
+      padding: 0.25rem 0.5rem;
+      border-left: 3px solid #2d3561;
+      border-radius: 0 4px 4px 0;
+      font-family: monospace;
+    }
+
+    .sa-match.sa-complete { border-left-color: #2ecc71; }
+    .sa-match.sa-strong   { border-left-color: #6c63ff; }
+
+    .sa-badge {
+      border-radius: 3px;
+      padding: 0 0.35rem;
+      font-size: 0.72rem;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .sa-badge.complete { background: rgba(46,204,113,0.15);  color: #2ecc71; }
+    .sa-badge.strong   { background: rgba(108,99,255,0.15);  color: #a0a0e0; }
+    .sa-badge.partial  { background: rgba(255,255,255,0.06); color: #707090; }
+
+    .sa-match strong { color: #e0e0e0; font-weight: 600; }
+    .sa-notes { color: #c8a2c8; font-family: monospace; font-size: 0.8rem; letter-spacing: 0.04em; }
+    .sa-loc { color: #606080; font-size: 0.75rem; margin-left: auto; }
+    .sa-none { color: #606080; font-style: italic; font-size: 0.82rem; }
+    .sa-hint { color: #505070; font-size: 0.78rem; margin-bottom: 0.6rem; }
   </style>
 </head>
 <body>
 
-<h1>12-Tone Matrix → MusicXML</h1>
-<p class="subtitle">Generate a MusicXML score from a dodecaphonic tone row via the 12-tone API</p>
+<h1>Tone Matrix → MusicXML</h1>
+<p class="subtitle">Generate a MusicXML score from a tone row via the 12-tone API</p>
 
 <!-- Input -->
 <div class="card">
   <h2>Tone Row</h2>
-  <label for="seedInput">Seed row — 12 pitch classes (0–11), comma or space separated</label>
+  <label for="seedInput">Seed row — pitch classes, comma or space separated</label>
   <input type="text" id="seedInput" placeholder="e.g. 0 11 3 4 8 7 9 5 6 1 2 10" spellcheck="false">
 
   <label for="voicingMode">Voicing mode</label>
@@ -210,13 +267,14 @@
     <button id="btnGenerate">Generate</button>
     <button id="btnRandom" type="button">Random row</button>
     <button id="btnDownload" type="button">⬇ Download MusicXML</button>
+    <button id="btnScaleSheet" type="button">⬇ Scale Sheet</button>
   </div>
   <p class="info" id="statusMsg"></p>
 </div>
 
 <!-- Matrix -->
 <div class="card" id="cardMatrix" style="display:none">
-  <h2>12×12 Matrix</h2>
+  <h2>Tone Matrix</h2>
   <div class="matrix-wrap" id="matrixTable"></div>
 </div>
 
@@ -224,6 +282,13 @@
 <div class="card" id="cardAnalysis" style="display:none">
   <h2>Analysis (from API)</h2>
   <pre id="analysisOut"></pre>
+</div>
+
+<!-- Scale Analysis -->
+<div class="card" id="cardScales" style="display:none">
+  <h2>Scale Fit Analysis</h2>
+  <p class="sa-hint">Click any row label (P₀, P₁…) or column header (I₀, I₁…) in the matrix above to find its top 3 tonal-center scales.</p>
+  <div id="scaleOut"></div>
 </div>
 
 <script>
@@ -253,35 +318,54 @@ const PC_NOTE = [
   {step:'B', alter:null,  octave:4},  // 11
 ];
 
-// ── 12-tone matrix generation (mirrors generate_dodecaphonic_matrix in 12tone.py) ──
+function toneName(pc) {
+  return pc < PITCH_NAMES.length ? PITCH_NAMES[pc] : `T${pc}`;
+}
+
+function pitchForTone(pc, octave) {
+  if (pc < PC_NOTE.length) {
+    return {...PC_NOTE[pc], octave};
+  }
+  const pitch = PC_NOTE[pc % 12];
+  return {...pitch, octave: octave + Math.floor(pc / 12)};
+}
+
+// ── Variable-tone matrix generation ──
 
 function generateMatrix(seedRow) {
-  if (seedRow.length !== 12) throw new Error('Seed must have exactly 12 pitch classes.');
+  if (seedRow.length < 1) throw new Error('Seed row must contain at least one tone.');
+  const toneCount = seedRow.length;
   const sorted = [...seedRow].sort((a, b) => a - b);
-  if (sorted.some((v, i) => v !== i)) throw new Error('Seed must be a permutation of 0–11.');
+  if (sorted.some((v, i) => v !== i)) {
+    throw new Error(`Seed must be a permutation of 0–${toneCount - 1}.`);
+  }
 
   const p0 = seedRow[0];
-  const intervals = seedRow.map(v => ((v - p0) % 12 + 12) % 12);
-  const invCol   = seedRow.map(v => ((2 * p0 - v) % 12 + 12) % 12);
+  const mod = n => ((n % toneCount) + toneCount) % toneCount;
+  const intervals = seedRow.map(v => mod(v - p0));
+  const invCol   = seedRow.map(v => mod(2 * p0 - v));
 
-  return Array.from({length: 12}, (_, r) =>
-    Array.from({length: 12}, (_, c) => (invCol[r] + intervals[c]) % 12)
+  return Array.from({length: toneCount}, (_, r) =>
+    Array.from({length: toneCount}, (_, c) => mod(invCol[r] + intervals[c]))
   );
 }
 
 function parseSeedRow(raw) {
   const tokens = raw.trim().replace(/,/g, ' ').split(/\s+/).filter(Boolean);
-  if (tokens.length !== 12) throw new Error(`Expected 12 values, got ${tokens.length}.`);
+  if (tokens.length < 1) throw new Error('Seed row must contain at least one tone.');
+  const toneCount = tokens.length;
   return tokens.map((t, i) => {
     const n = parseInt(t, 10);
-    if (isNaN(n) || n < 0 || n > 11) throw new Error(`Value "${t}" at position ${i+1} is not a pitch class (0–11).`);
+    if (!/^[-+]?\d+$/.test(t) || isNaN(n) || n < 0 || n >= toneCount) {
+      throw new Error(`Value "${t}" at position ${i+1} is not a tone index (0–${toneCount - 1}).`);
+    }
     return n;
   });
 }
 
-function randomRow() {
-  const row = [...Array(12).keys()];
-  for (let i = 11; i > 0; i--) {
+function randomRow(length = 12) {
+  const row = [...Array(length).keys()];
+  for (let i = length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [row[i], row[j]] = [row[j], row[i]];
   }
@@ -303,12 +387,12 @@ function assignOctaves(pcs) {
 }
 
 // Centered mode: snap a single pitch class to the octave nearest a diagonal
-// keyboard target derived from its (row, col) position in the 12×12 matrix.
+// keyboard target derived from its position in the variable-size matrix.
 //   target = 44.5 + 2.5 * ((col − centerCol) − (row − centerRow))
 // 44.5 = midpoint of 88-key piano (between keys 44 and 45).
 function snapCentered(pc, r, c, centerRow, centerCol) {
   const target = 44.5 + 2.5 * ((c - centerCol) - (r - centerRow));
-  const anchor = PC_ANCHOR_KEYS[pc % 12];
+  const anchor = PC_ANCHOR_KEYS[pc % 12] + 12 * Math.floor(pc / 12);
   const oct    = Math.round((target - anchor) / 12);
   const key    = Math.max(1, Math.min(88, anchor + 12 * oct));
   const midi   = key + 20;
@@ -327,9 +411,10 @@ function computeVoicing(pcs, positions, centered, centerRow, centerCol) {
     octave: snapCentered(pc, positions[idx].r, positions[idx].c, centerRow, centerCol),
   }));
 
-  const rootMidi = (voiced[0].octave + 1) * 12 + voiced[0].pc;
+  const toneMidi = n => (n.octave + 1) * 12 + (n.pc % 12) + 12 * Math.floor(n.pc / 12);
+  const rootMidi = toneMidi(voiced[0]);
   for (let i = 1; i < voiced.length; i++) {
-    let midi = (voiced[i].octave + 1) * 12 + voiced[i].pc;
+    let midi = toneMidi(voiced[i]);
     while (midi <= rootMidi) { voiced[i].octave++; midi += 12; }
   }
 
@@ -347,13 +432,14 @@ function splitToStaves(voiced) {
 
 // Single note in a grand-staff chord.  isFirst=true omits the <chord/> tag.
 function noteXml(pc, octave, staff, voice, isFirst) {
-  const {step, alter} = PC_NOTE[pc % 12];
+  const pitch = pitchForTone(pc, octave);
+  const {step, alter, octave: pitchOctave} = pitch;
   const lines = ['      <note>'];
   if (!isFirst) lines.push('        <chord/>');
   lines.push('        <pitch>');
   lines.push(`          <step>${step}</step>`);
   if (alter != null) lines.push(`          <alter>${alter}</alter>`);
-  lines.push(`          <octave>${octave}</octave>`);
+  lines.push(`          <octave>${pitchOctave}</octave>`);
   lines.push('        </pitch>');
   lines.push('        <duration>2</duration>');
   lines.push('        <type>half</type>');
@@ -379,21 +465,23 @@ function hiddenRestXml(staff, voice) {
 function buildMusicXML(matrix, seedRow, centered) {
   const centerRow = (matrix.length - 1) / 2;
   const centerCol = (matrix[0].length - 1) / 2;
+  const toneCount = matrix.length;
+  const chordCount = Math.max(0, toneCount - 2);
 
-  // 24 sections: 12 P-forms (rows) then 12 I-forms (columns).
+  // P-forms and I-forms are both dimensioned by the tone row.
   const sections = [
     ...matrix.map((row, r) => ({
       label: `P${row[0]}`,
-      chords: Array.from({length: row.length - 2}, (_, i) => ({
+      chords: Array.from({length: chordCount}, (_, i) => ({
         pcs:       [row[i], row[i+1], row[i+2]],
         positions: [{r, c:i}, {r, c:i+1}, {r, c:i+2}],
       })),
     })),
-    ...Array.from({length: 12}, (_, c) => {
+    ...Array.from({length: toneCount}, (_, c) => {
       const col = matrix.map(row => row[c]);
       return {
         label: `I${col[0]}`,
-        chords: Array.from({length: col.length - 2}, (_, j) => ({
+        chords: Array.from({length: chordCount}, (_, j) => ({
           pcs:       [col[j], col[j+1], col[j+2]],
           positions: [{r:j, c}, {r:j+1, c}, {r:j+2, c}],
         })),
@@ -401,22 +489,23 @@ function buildMusicXML(matrix, seedRow, centered) {
     }),
   ];
 
-  const MEASURE_DURATION = 20;  // 10 half-notes per chord measure (divisions=1)
-  const INTRO_DURATION   = 12;  // 12 quarter-notes in the intro measure
+  const MEASURE_DURATION = 2 * chordCount || 2;
+  const CHORD_BEATS      = Math.max(1, chordCount);
+  const INTRO_DURATION   = toneCount;
 
   // ── Measure 1: prime-row intro ─────────────────────────────────────────────
-  // Voice P0 within a single octave (C4–B4).
+  // Voice P0 within a base octave.
   const p0Voiced = seedRow.map(pc => ({pc, octave: 4}));
 
-  // Part 1 (prime row staff): 12 quarter notes, PC number as lyric above each.
+  // Part 1 (prime row staff): one quarter note per tone.
   const introNotes = p0Voiced.map(({pc, octave}) => {
-    const {step, alter} = PC_NOTE[pc % 12];
+    const {step, alter, octave: pitchOctave} = pitchForTone(pc, octave);
     return [
       '      <note>',
       '        <pitch>',
       `          <step>${step}</step>`,
       ...(alter != null ? [`          <alter>${alter}</alter>`] : []),
-      `          <octave>${octave}</octave>`,
+      `          <octave>${pitchOctave}</octave>`,
       '        </pitch>',
       '        <duration>1</duration>',
       '        <type>quarter</type>',
@@ -433,7 +522,7 @@ function buildMusicXML(matrix, seedRow, centered) {
     '      <attributes>',
     '        <divisions>1</divisions>',
     '        <time print-object="no">',
-    '          <beats>12</beats>',
+    `          <beats>${INTRO_DURATION}</beats>`,
     '          <beat-type>4</beat-type>',
     '        </time>',
     '        <clef><sign>G</sign><line>2</line></clef>',
@@ -450,14 +539,14 @@ function buildMusicXML(matrix, seedRow, centered) {
     '    </measure>',
   ].join('\n');
 
-  // Part 2 (piano grand staff): same 12/4 intro, whole-measure rests both staves.
+  // Part 2 (piano grand staff): whole-measure rests both staves.
   const p2IntroMeasure = [
     '    <measure number="1">',
     '      <attributes>',
     '        <divisions>1</divisions>',
     '        <staves>2</staves>',
     '        <time print-object="no">',
-    '          <beats>12</beats>',
+    `          <beats>${INTRO_DURATION}</beats>`,
     '          <beat-type>4</beat-type>',
     '        </time>',
     '        <clef number="1"><sign>G</sign><line>2</line></clef>',
@@ -484,9 +573,9 @@ function buildMusicXML(matrix, seedRow, centered) {
     '    </measure>',
   ].join('\n');
 
-  // ── Measures 2-25: chord sections ─────────────────────────────────────────
+  // ── Chord sections ───────────────────────────────────────────────────────
   // Part 1: whole-measure rests + rehearsal marks (top staff = correct placement).
-  // First chord measure resets the time signature from 12/4 back to 10/2.
+  // First chord measure resets the time signature from the intro to the chord measure.
   const p1ChordMeasures = sections.map(({label}, idx) => {
     const isLast = idx === sections.length - 1;
     const num    = idx + 2;
@@ -495,7 +584,7 @@ function buildMusicXML(matrix, seedRow, centered) {
       '      <attributes>',
       '        <divisions>1</divisions>',
       '        <time print-object="no">',
-      '          <beats>10</beats>',
+      `          <beats>${CHORD_BEATS}</beats>`,
       '          <beat-type>2</beat-type>',
       '        </time>',
       '      </attributes>',
@@ -538,12 +627,12 @@ function buildMusicXML(matrix, seedRow, centered) {
       splitToStaves(computeVoicing(pcs, positions, centered, centerRow, centerCol))
     );
 
-    // Reset time signature on first chord measure (was 12/4 in intro).
+    // Reset time signature on the first chord measure.
     const attrsXml = idx === 0 ? [
       '      <attributes>',
       '        <divisions>1</divisions>',
       '        <time print-object="no">',
-      '          <beats>10</beats>',
+      `          <beats>${CHORD_BEATS}</beats>`,
       '          <beat-type>2</beat-type>',
       '        </time>',
       '      </attributes>',
@@ -586,7 +675,7 @@ function buildMusicXML(matrix, seedRow, centered) {
     '  "http://www.musicxml.org/dtds/partwise.dtd">',
     '<score-partwise version="3.1">',
     '  <work>',
-    `    <work-title>12-Tone Matrix — P0: ${seedRow.join(' ')}</work-title>`,
+    `    <work-title>${toneCount}-Tone Matrix — P0: ${seedRow.join(' ')}</work-title>`,
     '  </work>',
     '  <part-list>',
     '    <score-part id="P1">',
@@ -608,10 +697,302 @@ function buildMusicXML(matrix, seedRow, centered) {
   ].join('\n');
 }
 
+// ── Scale Catalogue ───────────────────────────────────────────────────────────
+// Each entry: canonical name + interval set from root (semitones, sorted).
+// Covers diatonic modes, harmonic/melodic variants, whole-tone, octatonic,
+// bebop, pentatonic, and a selection of Messiaen limited-transposition modes.
+// Deliberately excludes fully aleatory / all-interval sets.
+
+const SCALE_CATALOGUE = [
+  // 7-note diatonic modes
+  { name: 'Ionian (Major)',        ivs: [0,2,4,5,7,9,11] },
+  { name: 'Dorian',                ivs: [0,2,3,5,7,9,10] },
+  { name: 'Phrygian',              ivs: [0,1,3,5,7,8,10] },
+  { name: 'Lydian',                ivs: [0,2,4,6,7,9,11] },
+  { name: 'Mixolydian',            ivs: [0,2,4,5,7,9,10] },
+  { name: 'Aeolian (Nat. Minor)',  ivs: [0,2,3,5,7,8,10] },
+  { name: 'Locrian',               ivs: [0,1,3,5,6,8,10] },
+  // 7-note non-modal
+  { name: 'Harmonic Minor',        ivs: [0,2,3,5,7,8,11] },
+  { name: 'Harmonic Major',        ivs: [0,2,4,5,7,8,11] },
+  { name: 'Melodic Minor (Asc)',   ivs: [0,2,3,5,7,9,11] },
+  { name: 'Double Harmonic',       ivs: [0,1,4,5,7,8,11] },
+  { name: 'Hungarian Minor',       ivs: [0,2,3,6,7,8,11] },
+  { name: 'Neapolitan Major',      ivs: [0,1,3,5,7,9,11] },
+  { name: 'Neapolitan Minor',      ivs: [0,1,3,5,7,8,11] },
+  // 6-note
+  { name: 'Whole Tone',            ivs: [0,2,4,6,8,10] },
+  { name: 'Blues Hexatonic',       ivs: [0,3,5,6,7,10] },
+  { name: 'Augmented Symmetrical', ivs: [0,3,4,7,8,11] },
+  { name: 'Prometheus',            ivs: [0,2,4,6,9,10] },
+  // 8-note
+  { name: 'Octatonic (H-W)',       ivs: [0,1,3,4,6,7,9,10] },
+  { name: 'Octatonic (W-H)',       ivs: [0,2,3,5,6,8,9,11] },
+  { name: 'Bebop Dominant',        ivs: [0,2,4,5,7,9,10,11] },
+  { name: 'Bebop Major',           ivs: [0,2,4,5,7,8,9,11] },
+  { name: 'Bebop Minor',           ivs: [0,2,3,5,7,8,9,10] },
+  // 5-note pentatonic
+  { name: 'Major Pentatonic',      ivs: [0,2,4,7,9] },
+  { name: 'Minor Pentatonic',      ivs: [0,3,5,7,10] },
+  { name: 'Hirajoshi',             ivs: [0,2,3,7,8] },
+  { name: 'Insen',                 ivs: [0,1,5,7,10] },
+  // Messiaen limited-transposition modes
+  { name: 'Messiaen Mode 3',       ivs: [0,2,3,4,6,7,8,10,11] },
+  { name: 'Messiaen Mode 4',       ivs: [0,1,2,5,6,7,8,11] },
+  { name: 'Messiaen Mode 6',       ivs: [0,2,4,5,6,8,10,11] },
+];
+
+/**
+ * Find the top-3 tonal-center scales for a pitch-class sequence.
+ *
+ * For every scale × transposition, scans the sequence and finds the
+ * LONGEST CONTIGUOUS RUN of notes that all belong to that scale.  A longer
+ * run means the melody "stays inside" that scale for more consecutive steps,
+ * which is the strongest signal of a local tonal center.
+ *
+ * Scoring:
+ *   primary   — run length (longer = better)
+ *   secondary — run / scaleSize (completeness: did the run cover the whole scale?)
+ *   tertiary  — smaller scale preferred (pentatonic over chromatic for equal run)
+ *
+ * @param {number[]} pcs  — ordered pitch-class sequence (any length)
+ * @returns {Array<{name, root, rootName, ivs, run, start, patLen, complete}>}
+ *          Top 3 entries, sorted by above criteria.
+ */
+function analyzeRowForScales(pcs) {
+  const all = [];
+  const toneCount = pcs.length;
+
+  for (const { name, ivs } of SCALE_CATALOGUE) {
+    const patLen = ivs.length;
+
+    for (let root = 0; root < toneCount; root++) {
+      const scaleSet = new Set(ivs.map(i => ((i + root) % toneCount + toneCount) % toneCount));
+
+      // Find the longest contiguous run where every note is inside the scale.
+      let bestRun = 0, bestStart = 0, curRun = 0, curStart = 0;
+      for (let i = 0; i < pcs.length; i++) {
+        if (scaleSet.has(pcs[i])) {
+          if (curRun === 0) curStart = i;
+          curRun++;
+          if (curRun > bestRun) { bestRun = curRun; bestStart = curStart; }
+        } else {
+          curRun = 0;
+        }
+      }
+
+      if (bestRun < 3) continue;  // minimum meaningful run
+
+      all.push({
+        name, root, rootName: toneName(root), ivs,
+        run: bestRun, start: bestStart, patLen,
+        complete: bestRun === patLen,
+        completeness: bestRun / patLen,
+      });
+    }
+  }
+
+  // Sort: longest run → highest completeness → smallest scale
+  all.sort((a, b) =>
+    (b.run - a.run) || (b.completeness - a.completeness) || (a.patLen - b.patLen)
+  );
+
+  // De-duplicate: best result per (name, root).
+  const seen = new Set();
+  const out  = [];
+  for (const m of all) {
+    const key = `${m.name}|${m.root}`;
+    if (!seen.has(key)) { seen.add(key); out.push(m); }
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+// ── Scale Analysis display ────────────────────────────────────────────────────
+
+/**
+ * Populate #cardScales with the best-fit scale results for the given row.
+ * @param {number[]} pcs   — variable-length tone sequence
+ * @param {string}   label — row label, e.g. "P0"
+ */
+function showScaleAnalysis(pcs, label) {
+  const card    = document.getElementById('cardScales');
+  const outEl   = document.getElementById('scaleOut');
+  const results = analyzeRowForScales(pcs);
+  const toneCount = pcs.length;
+  const pcNames = pcs.map(pc => toneName(pc)).join('  ');
+
+  let html = `<div class="sa-header">${label}&nbsp;&nbsp;<span class="sa-pcs">${pcNames}</span></div>`;
+
+  if (results.length === 0) {
+    html += '<div class="sa-none">No run of 3+ consecutive notes found within any known scale.</div>';
+  } else {
+    html += '<div class="sa-list">';
+    for (const m of results) {
+      const runEnd     = m.start + m.run;
+      const scaleNotes = m.ivs.map(i => toneName(((i + m.root) % toneCount + toneCount) % toneCount)).join('  ');
+      const badgeLvl   = m.complete ? 'complete' : (m.completeness >= 0.7 ? 'strong' : 'partial');
+      const matchCls   = m.complete ? 'sa-complete' : (m.completeness >= 0.7 ? 'sa-strong' : '');
+      const badgeTxt   = m.complete ? '✓ complete' : `${m.run}/${m.patLen}`;
+      html += `<div class="sa-match ${matchCls}">`;
+      html += `<span class="sa-badge ${badgeLvl}">${badgeTxt}</span>`;
+      html += `<strong>${m.rootName} ${m.name}</strong>`;
+      html += `<span class="sa-notes">${scaleNotes}</span>`;
+      html += `<span class="sa-loc">notes ${m.start + 1}–${runEnd}</span>`;
+      html += `</div>`;
+    }
+    html += '</div>';
+  }
+
+  outEl.innerHTML  = html;
+  card.style.display = 'block';
+  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+// ── Scale Sheet MusicXML builder ─────────────────────────────────────────────
+//
+// Generates a standalone MusicXML reference sheet: for each P-row,
+// the top-3 tonal-center scales are each notated as an ascending run of quarter
+// notes (one measure per scale).  Rehearsal marks identify the source row;
+// text directions above each measure name the scale and show its match quality.
+
+function buildScaleSheetXML(matrix, seedRow) {
+  const measures = [];
+  let measureNum = 1;
+  let prevBeats  = null;
+  const toneCount = matrix.length;
+
+  for (let ri = 0; ri < matrix.length; ri++) {
+    const row       = matrix[ri];
+    const label     = `P${row[0]}`;
+    const scales    = analyzeRowForScales(row);
+    if (scales.length === 0) continue;
+    const isLastRow = ri === matrix.length - 1;
+
+    for (let si = 0; si < scales.length; si++) {
+      const m           = scales[si];
+      const isLastInRow = si === scales.length - 1;
+      const scalePCs    = m.ivs.map(iv => ((iv + m.root) % toneCount + toneCount) % toneCount);
+      const voiced      = assignOctaves(scalePCs);
+      const beats       = m.patLen;
+
+      // Emit <attributes> on measure 1 (divisions + clef + time) or time-sig change.
+      const attrLines = [];
+      if (measureNum === 1) {
+        attrLines.push(
+          '      <attributes>',
+          '        <divisions>1</divisions>',
+          '        <time>',
+          `          <beats>${beats}</beats>`,
+          '          <beat-type>4</beat-type>',
+          '        </time>',
+          '        <clef><sign>G</sign><line>2</line></clef>',
+          '      </attributes>'
+        );
+        prevBeats = beats;
+      } else if (beats !== prevBeats) {
+        attrLines.push(
+          '      <attributes>',
+          '        <time>',
+          `          <beats>${beats}</beats>`,
+          '          <beat-type>4</beat-type>',
+          '        </time>',
+          '      </attributes>'
+        );
+        prevBeats = beats;
+      }
+
+      // Rehearsal mark on the first scale of each P-row.
+      const rehearsalLines = si === 0 ? [
+        '      <direction placement="above">',
+        '        <direction-type>',
+        `          <rehearsal>${label}</rehearsal>`,
+        '        </direction-type>',
+        '      </direction>',
+      ] : [];
+
+      // Scale name + match quality as a text direction.
+      const badge      = m.complete ? '\u2713' : `${m.run}/${m.patLen}`;
+      const scaleLabel = `${m.rootName} ${m.name}  [${badge}]`;
+      const labelLines = [
+        '      <direction placement="above">',
+        '        <direction-type>',
+        `          <words>${scaleLabel}</words>`,
+        '        </direction-type>',
+        '      </direction>',
+      ];
+
+      // Ascending scale notes as quarter notes.
+      const noteLines = voiced.flatMap(({ pc, octave }) => {
+        const { step, alter, octave: pitchOctave } = pitchForTone(pc, octave);
+        return [
+          '      <note>',
+          '        <pitch>',
+          `          <step>${step}</step>`,
+          ...(alter != null ? [`          <alter>${alter}</alter>`] : []),
+          `          <octave>${pitchOctave}</octave>`,
+          '        </pitch>',
+          '        <duration>1</duration>',
+          '        <type>quarter</type>',
+          '      </note>',
+        ];
+      });
+
+      // Barlines: double after each row group, final at the very end.
+      const barStyle   = (isLastRow && isLastInRow) ? 'light-heavy'
+                       : isLastInRow                ? 'light-light'
+                       : null;
+      const barLines   = barStyle ? [
+        '      <barline location="right">',
+        `        <bar-style>${barStyle}</bar-style>`,
+        '      </barline>',
+      ] : [];
+
+      measures.push([
+        `    <measure number="${measureNum}">`,
+        [...attrLines, ...rehearsalLines, ...labelLines, ...noteLines, ...barLines].join('\n'),
+        '    </measure>',
+      ].join('\n'));
+
+      measureNum++;
+    }
+  }
+
+  if (measures.length === 0) {
+    measures.push([
+      '    <measure number="1">',
+      '      <attributes><divisions>1</divisions>',
+      '        <time><beats>4</beats><beat-type>4</beat-type></time>',
+      '        <clef><sign>G</sign><line>2</line></clef></attributes>',
+      '      <note><rest measure="yes"/><duration>4</duration></note>',
+      '    </measure>',
+    ].join('\n'));
+  }
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN"',
+    '  "http://www.musicxml.org/dtds/partwise.dtd">',
+    '<score-partwise version="3.1">',
+    '  <work>',
+    `    <work-title>Scale Reference \u2014 P0: ${seedRow.join(' ')}</work-title>`,
+    '  </work>',
+    '  <part-list>',
+    '    <score-part id="P1">',
+    '      <part-name>Scale Reference</part-name>',
+    '    </score-part>',
+    '  </part-list>',
+    '  <part id="P1">',
+    measures.join('\n'),
+    '  </part>',
+    '</score-partwise>',
+  ].join('\n');
+}
+
 // ── Matrix table renderer ────────────────────────────────────────────────────
 
 function renderMatrix(matrix, triadCells, useNoteNames) {
-  const fmt = pc => useNoteNames ? PITCH_NAMES[pc] : String(pc).padStart(2, ' ');
+  const fmt = pc => useNoteNames ? toneName(pc) : String(pc).padStart(2, ' ');
 
   // Build set of highlighted cells: {r_c: 'major'|'minor'}
   const highlight = {};
@@ -622,11 +1003,12 @@ function renderMatrix(matrix, triadCells, useNoteNames) {
   });
 
   let html = '<table><thead><tr><th></th>';
-  for (let c = 0; c < 12; c++) html += `<th>I${matrix[0][c]}</th>`;
+  for (let c = 0; c < matrix[0].length; c++)
+    html += `<th class="scale-col-btn" data-col="${c}" title="Click to analyse scales">I${matrix[0][c]}</th>`;
   html += '</tr></thead><tbody>';
 
   matrix.forEach((row, r) => {
-    html += `<tr><td class="row-label">P${row[0]}</td>`;
+    html += `<tr><td class="row-label scale-btn" data-row="${r}" title="Click to analyse scales">P${row[0]}</td>`;
     row.forEach((pc, c) => {
       const key = `${r}_${c}`;
       const cls = highlight[key] ? ` class="triad-${highlight[key]}"` : '';
@@ -664,20 +1046,42 @@ async function callAnalyze(matrix, flags) {
 
 // ── Main flow ─────────────────────────────────────────────────────────────────
 
-let xmlBlob = null;
+let xmlBlob      = null;
+let lastMatrix   = null;   // retained for scale-analysis click handler
+let lastSeedRow  = null;   // retained for scale-sheet export
+
+// Scale-analysis click delegation on matrix table (rows and columns)
+document.getElementById('matrixTable').addEventListener('click', e => {
+  if (!lastMatrix) return;
+  const rowCell = e.target.closest('.scale-btn');
+  const colCell = e.target.closest('.scale-col-btn');
+  if (rowCell) {
+    const r = parseInt(rowCell.dataset.row, 10);
+    showScaleAnalysis(lastMatrix[r], rowCell.textContent.trim());
+  } else if (colCell) {
+    const c   = parseInt(colCell.dataset.col, 10);
+    const col = lastMatrix.map(row => row[c]);
+    showScaleAnalysis(col, colCell.textContent.trim());
+  }
+});
 
 document.getElementById('btnRandom').addEventListener('click', () => {
-  document.getElementById('seedInput').value = randomRow().join(', ');
+  const existing = document.getElementById('seedInput').value.trim()
+    .replace(/,/g, ' ').split(/\s+/).filter(Boolean).length;
+  const toneCount = existing >= 1 ? existing : 12;
+  document.getElementById('seedInput').value = randomRow(toneCount).join(', ');
 });
 
 document.getElementById('btnGenerate').addEventListener('click', async () => {
   const btnGen   = document.getElementById('btnGenerate');
   const btnDl    = document.getElementById('btnDownload');
+  const btnSS    = document.getElementById('btnScaleSheet');
   const statusEl = document.getElementById('statusMsg');
   const analysisEl = document.getElementById('analysisOut');
 
   btnGen.disabled = true;
   btnDl.style.display = 'none';
+  btnSS.style.display = 'none';
   statusEl.textContent = '';
   statusEl.className = 'info';
   analysisEl.textContent = '';
@@ -698,6 +1102,8 @@ document.getElementById('btnGenerate').addEventListener('click', async () => {
   // 2. Generate matrix locally
   try {
     matrix = generateMatrix(seedRow);
+    lastMatrix  = matrix;
+    lastSeedRow = seedRow;
   } catch (e) {
     statusEl.textContent = e.message;
     statusEl.className = 'error';
@@ -708,6 +1114,7 @@ document.getElementById('btnGenerate').addEventListener('click', async () => {
   // 3. Render matrix immediately
   const useNoteNames = document.getElementById('chkNoteNames').checked;
   document.getElementById('matrixTable').innerHTML = renderMatrix(matrix, [], useNoteNames);
+  document.querySelector('#cardMatrix h2').textContent = `${seedRow.length}×${seedRow.length} Matrix`;
   document.getElementById('cardMatrix').style.display = 'block';
 
   // 4. Call API for analysis
@@ -741,6 +1148,7 @@ document.getElementById('btnGenerate').addEventListener('click', async () => {
   const xml = buildMusicXML(matrix, seedRow, centered);
   xmlBlob = new Blob([xml], {type: 'application/xml'});
   btnDl.style.display = 'inline-block';
+  btnSS.style.display = 'inline-block';
   if (!statusEl.className.includes('error')) {
     statusEl.textContent = '✓ Analysis complete. MusicXML ready.';
   }
@@ -753,7 +1161,18 @@ document.getElementById('btnDownload').addEventListener('click', () => {
   const url = URL.createObjectURL(xmlBlob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = '12tone_matrix.xml';
+  a.download = lastSeedRow ? `${lastSeedRow.length}tone_matrix.xml` : 'tone_matrix.xml';
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+document.getElementById('btnScaleSheet').addEventListener('click', () => {
+  if (!lastMatrix || !lastSeedRow) return;
+  const xml = buildScaleSheetXML(lastMatrix, lastSeedRow);
+  const url = URL.createObjectURL(new Blob([xml], {type: 'application/xml'}));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = lastSeedRow ? `${lastSeedRow.length}tone_scales.xml` : 'tone_scales.xml';
   a.click();
   URL.revokeObjectURL(url);
 });
